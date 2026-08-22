@@ -24,6 +24,7 @@ use crate::autolayout::AutoLayout;
 use crate::command_executor::CommandExecutor;
 use crate::event_listener::EventListener;
 use crate::event_listener::EventSubscribe;
+use crate::tabmode::StackMode;
 use crate::tabmode::TabMode;
 use anyhow::anyhow;
 use anyhow::Context;
@@ -58,6 +59,10 @@ enum Command {
     #[clap(name = "tabmode")]
     TabMode(TabModeCmd),
 
+    /// Toggle stackmode on the current focused workspace.
+    #[clap(name = "stackmode")]
+    StackMode(TabModeCmd),
+
     /// Display i3 information.
     #[clap(name = "i3version")]
     I3Version,
@@ -75,10 +80,10 @@ enum Command {
     RestoreLayout(RestoreLayoutCmd),
 }
 
-/// Information about the tabmode command.
+/// Information about a workspace-mode command.
 #[derive(clap::Args)]
 struct TabModeCmd {
-    /// The workspace number to apply tab mode. If not specified the focused workspace will be used.
+    /// The workspace number to apply the mode. If not specified the focused workspace will be used.
     #[clap(short, long)]
     workspace_num: Option<i32>,
 
@@ -136,6 +141,10 @@ fn main() -> Result<()> {
             command_tabmode(tabmode_cmd).context("Failure in command 'tabmode'")
         }
 
+        Command::StackMode(stackmode_cmd) => {
+            command_stackmode(stackmode_cmd).context("Failure in command 'stackmode'")
+        }
+
         Command::I3Version => command_i3_version().context("Failure in command 'i3version'"),
 
         Command::PrintTree(print_tree_cmd) => {
@@ -168,6 +177,17 @@ fn command_tabmode(tabmode_cmd: TabModeCmd) -> Result<()> {
     tabmode.execute(
         tabmode_cmd.workspace_num,
         tabmode_cmd.file_layout.as_deref(),
+    )
+}
+
+/// Execute stackmode.
+fn command_stackmode(stackmode_cmd: TabModeCmd) -> Result<()> {
+    let command_executor = CommandExecutor::new()?;
+    let stackmode = StackMode::new(command_executor);
+
+    stackmode.execute(
+        stackmode_cmd.workspace_num,
+        stackmode_cmd.file_layout.as_deref(),
     )
 }
 

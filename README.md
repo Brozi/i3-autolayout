@@ -19,8 +19,8 @@ Of course, you can still perform a manual split: indeed, `i3-autolayout` aims to
 
 ## Key Features
  * Easy to install (see the installation guide).
- * [`tabmode`](https://github.com/BiagioFesta/i3-autolayout/wiki/TabMode): real tabbed layout with a single command.
-   * This command is integrated with *save/restore* layout. So it is possible to toggle tabmode saving the previous layout.
+ * `tabmode` and `stackmode`: real tabbed or stacked layouts with a single command.
+   * Both commands integrate with *save/restore* layout, so the previous layout can be restored when toggling the mode off.
  * Written in Rust. Minimum resources overhead.
  * Systemd Unit (if you like it).
 

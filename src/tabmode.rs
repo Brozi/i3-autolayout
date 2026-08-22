@@ -31,32 +31,115 @@ use i3_ipc::reply::NodeType;
 use std::fs::File;
 use std::path::Path;
 
+/// The layout applied by a workspace mode.
+#[derive(Clone, Copy)]
+enum ModeLayout {
+    /// Display one tab per window.
+    Tabbed,
+
+    /// Display one stacked title per window.
+    Stacked,
+}
+
+impl ModeLayout {
+    /// The corresponding i3 layout.
+    fn layout(self) -> Layout {
+        match self {
+            Self::Tabbed => Layout::Tabbed,
+            Self::Stacked => Layout::Stacked,
+        }
+    }
+
+    /// Whether an i3 node has this mode's layout.
+    fn matches(self, layout: NodeLayout) -> bool {
+        match self {
+            Self::Tabbed => matches!(layout, NodeLayout::Tabbed),
+            Self::Stacked => matches!(layout, NodeLayout::Stacked),
+        }
+    }
+
+    /// The command name used in diagnostics.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tabbed => "tabmode",
+            Self::Stacked => "stackmode",
+        }
+    }
+}
+
 /// TabMode executor.
 ///
 /// It represents a one-shot executor which normalizes the current active workspace
-/// and display all nodes in tabbed mode.
-///
-/// One tab per window.
+/// and displays all nodes in tabbed mode, with one tab per window.
 pub struct TabMode {
-    /// Command executor.
-    command_executor: CommandExecutor,
+    /// Shared workspace-mode executor.
+    executor: WorkspaceMode,
 }
 
 impl TabMode {
+    /// A new tabmode executor.
+    pub fn new(command_executor: CommandExecutor) -> Self {
+        Self {
+            executor: WorkspaceMode::new(command_executor, ModeLayout::Tabbed),
+        }
+    }
+
+    /// Execute tabmode.
+    pub fn execute(self, workspace_num: Option<i32>, file_layout: Option<&Path>) -> Result<()> {
+        self.executor.execute(workspace_num, file_layout)
+    }
+}
+
+/// StackMode executor.
+///
+/// It represents a one-shot executor which normalizes the current active workspace
+/// and displays all nodes in stacked mode, with one stack entry per window.
+pub struct StackMode {
+    /// Shared workspace-mode executor.
+    executor: WorkspaceMode,
+}
+
+impl StackMode {
+    /// A new stackmode executor.
+    pub fn new(command_executor: CommandExecutor) -> Self {
+        Self {
+            executor: WorkspaceMode::new(command_executor, ModeLayout::Stacked),
+        }
+    }
+
+    /// Execute stackmode.
+    pub fn execute(self, workspace_num: Option<i32>, file_layout: Option<&Path>) -> Result<()> {
+        self.executor.execute(workspace_num, file_layout)
+    }
+}
+
+/// Shared executor for the tabbed and stacked workspace modes.
+struct WorkspaceMode {
+    /// Command executor.
+    command_executor: CommandExecutor,
+
+    /// Layout applied when enabling the mode.
+    mode_layout: ModeLayout,
+}
+
+impl WorkspaceMode {
     /// A temporary mark for moving nodes.
     const MARK_ID: &'static str = "__i3-autolayout__tmp_ID";
     const SAVE_LAYOUT_JSON: bool = false;
     const SAVE_LAYOUT_RESTORE_SIZE: bool = false;
 
-    /// A new tabmode executor.
-    pub fn new(command_executor: CommandExecutor) -> Self {
-        Self { command_executor }
+    /// A new workspace-mode executor.
+    fn new(command_executor: CommandExecutor, mode_layout: ModeLayout) -> Self {
+        Self {
+            command_executor,
+            mode_layout,
+        }
     }
 
     /// Execute the action.
     ///
-    /// It normalizes a workspace and displays all nodes it a tabbed layout.
-    /// It can be toggled: if the workspace is already in tab-mode it will restore the default layout.
+    /// It normalizes a workspace and displays all nodes in the mode's layout.
+    /// It can be toggled: if the workspace is already in this mode, it will restore the default layout.
     ///
     /// The action will be appliced on a specific workspace number (argument).
     /// If `workspace_num` is `None` the currently focused workspace will be used.
@@ -70,7 +153,7 @@ impl TabMode {
         };
         let workspace_num = workspace.num.expect("Expected workspace have number");
 
-        if Self::is_tabmode(workspace) {
+        if self.is_active(workspace) {
             if let Some(file_layout) = file_layout {
                 let file = File::open(file_layout).with_context(|| {
                     format!("Cannot open the layout file '{}'", file_layout.display())
@@ -82,8 +165,12 @@ impl TabMode {
                     .execute(file, Self::SAVE_LAYOUT_JSON, Self::SAVE_LAYOUT_RESTORE_SIZE)
                     .context("Cannot restore layout")
             } else {
-                self.normalize_workspace(workspace)
-                    .context("Cannot normalize the workspace for tabmode")?;
+                self.normalize_workspace(workspace).with_context(|| {
+                    format!(
+                        "Cannot normalize the workspace for {}",
+                        self.mode_layout.name()
+                    )
+                })?;
 
                 set_node_layout(workspace.id, Layout::Default, &mut self.command_executor)
                     .context("Cannot set default layout for workspace")
@@ -104,23 +191,33 @@ impl TabMode {
                     .context("Cannot save the layout")?;
             }
 
-            self.normalize_workspace(workspace)
-                .context("Cannot normalize the workspace for tabmode")?;
+            self.normalize_workspace(workspace).with_context(|| {
+                format!(
+                    "Cannot normalize the workspace for {}",
+                    self.mode_layout.name()
+                )
+            })?;
 
-            set_node_layout(workspace.id, Layout::Tabbed, &mut self.command_executor)
-                .context("Cannot set tab layout for workspace")
+            set_node_layout(
+                workspace.id,
+                self.mode_layout.layout(),
+                &mut self.command_executor,
+            )
+            .with_context(|| {
+                format!(
+                    "Cannot set {} layout for workspace",
+                    self.mode_layout.name()
+                )
+            })
         }
     }
 
-    /// Whether the workspace is already in tabmode or not.
-    fn is_tabmode(workspace: &I3Node) -> bool {
-        if workspace.nodes.len() == 1 {
-            let child = unsafe { workspace.nodes.get_unchecked(0) };
-
-            child.window_type.is_none() && matches!(child.layout, NodeLayout::Tabbed)
-        } else {
-            false
-        }
+    /// Whether the workspace already has this mode enabled.
+    fn is_active(&self, workspace: &I3Node) -> bool {
+        matches!(
+            workspace.nodes.as_slice(),
+            [child] if child.window_type.is_none() && self.mode_layout.matches(child.layout)
+        )
     }
 
     /// Normalize a workspace.
@@ -153,7 +250,7 @@ impl TabMode {
         }
 
         self.command_executor
-            .run(format!("unmark \"{}\"", Self::MARK_ID))
+            .run_on_node_id(workspace.id, format!("unmark \"{}\"", Self::MARK_ID))
             .context("Cannot unset temporary mark")
     }
 }
